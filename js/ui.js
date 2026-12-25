@@ -36,7 +36,7 @@ document.addEventListener('keydown', e => {
   if (!user || e.ctrlKey || e.altKey || e.metaKey) return;
   const now = performance.now(), gap = now - burst.t;
   if (e.key === 'Enter' || e.key === 'Tab') {
-    const fast = burst.s.length >= 4 && gap < 120 && burst.gaps.every(g => g < 60);
+    const fast = burst.s.length >= 4 && gap < 250 && burst.gaps.length && sum(burst.gaps, g => g) / burst.gaps.length < 50;
     if (fast) {
       e.preventDefault(); e.stopImmediatePropagation();
       const code = burst.s, el = burst.el, gaps = burst.gaps;
@@ -48,7 +48,7 @@ document.addEventListener('keydown', e => {
     burst.s = ''; burst.gaps = []; return;
   }
   if (e.key.length !== 1) return;
-  if (gap > 100) { burst.s = ''; burst.gaps = []; burst.el = document.activeElement; burst.before = burst.el && 'value' in burst.el ? burst.el.value : ''; }
+  if (gap > 120) { burst.s = ''; burst.gaps = []; burst.el = document.activeElement; burst.before = burst.el && 'value' in burst.el ? burst.el.value : ''; }
   else burst.gaps.push(gap);
   burst.s += e.key; burst.t = now;
 }, true);
@@ -60,7 +60,7 @@ function scanned(raw) {
   const r = lookup(raw);
   if (page.onScan && page.onScan(r) !== false) return;
   if (r.kind === 'unit') {
-    if (r.unit.status === 'stock') { startBill(r); } else { go('unit-' + r.unit.id); say(`${unitName(r.unit)} was sold. Here is its history.`); }
+    if (r.unit.status === 'stock') { startBill(r); } else { go('unit-' + r.unit.id); setTimeout(() => say(`${unitName(r.unit)}: ${ST[r.unit.status][1].toLowerCase()}. Here is its history.`), 30); }
   } else if (r.kind === 'product') {
     if (r.product.type === 'acc' && r.product.qty > 0) startBill(r); else { go('item-' + r.product.id); say(r.product.name); }
   } else if (r.kind === 'job') { go('repair-' + r.job.id); say(`${r.job.no}, ${r.job.device}`); }
@@ -79,11 +79,11 @@ function suggest(q) {
 }
 
 const backTo = p => isDealer(p) ? ['dealers', 'Dealers'] : ['people', 'Customers and suppliers'];
-const NAV = [['home', 'house', 'Home'], ['sell', 'upc-scan', 'New bill'], ['bills', 'receipt', 'Bills'], ['receive', 'box-arrow-in-down', 'Add stock'], ['purchases', 'journal-text', 'Purchases'], ['stock', 'phone', 'Stock'], ['used', 'arrow-left-right', 'Used phones'], ['repairs', 'tools', 'Repairs'], ['dealers', 'shop-window', 'Dealers'], ['people', 'people', 'Customers and suppliers'], ['labels', 'qr-code', 'QR stickers'], ['reports', 'bar-chart', 'Reports', 1], ['scanner', 'usb-symbol', 'Scanner check'], ['shop', 'shop', 'Shop and printer', 1]];
+const NAV = [['home', 'house', 'Home'], ['sell', 'upc-scan', 'New bill'], ['bills', 'receipt', 'Bills'], ['receive', 'box-arrow-in-down', 'Add stock'], ['purchases', 'journal-text', 'Purchases'], ['returns', 'arrow-return-left', 'Returns'], ['stock', 'phone', 'Stock'], ['used', 'arrow-left-right', 'Used phones'], ['repairs', 'tools', 'Repairs'], ['dealers', 'shop-window', 'Dealers'], ['people', 'people', 'Customers and suppliers'], ['labels', 'qr-code', 'QR stickers'], ['accounts', 'cash-stack', 'Accounts', 1], ['gst', 'percent', 'GST', 1], ['reports', 'bar-chart', 'Reports', 1], ['scanner', 'usb-symbol', 'Scanner check'], ['shop', 'shop', 'Shop and printer', 1]];
 const nav = () => NAV.filter(n => !n[3] || isOwner());
-const GROUP = { bill: 'bills', return: 'bills', buy: 'purchases', purchase: 'purchases', item: 'stock', itemedit: 'stock', itemadd: 'stock', personadd: 'people', unit: 'stock', repair: 'repairs', deliver: 'repairs', person: 'people', personedit: 'people', pay: 'people', usedbuy: 'used' };
+const GROUP = { book: 'accounts', pl: 'accounts', expense: 'accounts', expenses: 'accounts', move: 'accounts', bill: 'bills', return: 'returns', preturn: 'returns', cn: 'returns', dn: 'returns', buy: 'purchases', purchase: 'purchases', item: 'stock', itemedit: 'stock', itemadd: 'stock', personadd: 'people', unit: 'stock', repair: 'repairs', deliver: 'repairs', person: 'people', personedit: 'people', pay: 'people', usedbuy: 'used' };
 const PAGES = {};
-const OWNER_ONLY = ['reports', 'shop', 'itemedit'];
+const OWNER_ONLY = ['preturn', 'dn', 'accounts', 'gst', 'book', 'pl', 'expense', 'expenses', 'move', 'reports', 'shop', 'itemedit'];
 function shell() {
   $('#root').html(`<aside class="side"><a class="brand" href="#home">PhoneDesk</a><span>${esc(db.shop.name)}</span><nav aria-label="Main">${nav().map(n => `<a href="#${n[0]}" data-n="${n[0]}"><i class="bi bi-${n[1]}"></i>${n[2]}</a>`).join('')}</nav><div class="who"><button class="btn btn-link install d-block mb-2" hidden>Install app</button>Signed in as ${user}<br><button class="btn btn-link" data-out>Sign out</button></div></aside>
 <header class="scan"><form autocomplete="off"><div class="fld"><i class="bi bi-qr-code-scan q"></i><input id="scan" aria-label="Scan or type a code, IMEI or name" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"><div class="laser"></div></div><button class="go">Find</button></form><div id="said" role="status"></div></header>
@@ -106,7 +106,7 @@ function render() {
   if (matchMedia('(min-width:801px) and (hover:hover)').matches && !$('#main [autofocus]').length) $('#scan').trigger('focus');
 }
 /* Forms */
-$.validator.setDefaults({ errorElement: 'div', errorClass: 'invalid-feedback', highlight: e => $(e).addClass('is-invalid').attr('aria-invalid', 'true'), unhighlight: e => $(e).removeClass('is-invalid').removeAttr('aria-invalid'), errorPlacement: (er, el) => er.insertAfter(el) });
+$.validator.setDefaults({ onfocusout: false, /* an error vanishing on blur would move the button away from the click */ errorElement: 'div', errorClass: 'invalid-feedback', highlight: e => $(e).addClass('is-invalid').attr('aria-invalid', 'true'), unhighlight: e => $(e).removeClass('is-invalid').removeAttr('aria-invalid'), errorPlacement: (er, el) => er.insertAfter(el) });
 $.validator.addMethod('mobile', function (v, e) { return this.optional(e) || /^[6-9]\d{9}$/.test(v); }, 'Enter a 10-digit mobile number.');
 $.validator.addMethod('gstin', function (v, e) { return this.optional(e) || /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(v.toUpperCase()); }, 'Enter a valid 15-character GSTIN.');
 $.validator.addMethod('imei', function (v, e) { return this.optional(e) || luhn(v.trim()); }, 'This is not a valid 15-digit IMEI. Dial *#06# on the phone to see it.');

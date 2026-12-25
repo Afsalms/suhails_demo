@@ -55,9 +55,13 @@ const unitPrice = u => u.used ? u.price : product(u.pid).price;
 const priceFor = (p, dl) => dl && p.dprice ? p.dprice : p.price;
 const isDealer = p => !!p && p.type === 'dealer';
 const owesUs = p => p.type !== 'supplier'; // customers and dealers: a plus balance is money to collect
+/* Status of a piece: stock, sold, faulty (kept aside) or returned (sent back to the supplier). */
+const inHand = u => u.status === 'stock' || u.status === 'faulty';
+const ST = { stock: ['ok', 'In stock'], sold: ['', 'Sold'], faulty: ['bad', 'Faulty, kept aside'], returned: ['', 'Sent back to supplier'] };
+const stTag = u => `<span class="tag ${ST[u.status][0]}">${ST[u.status][1]}</span>`;
 function findUnit(imei) {
   const all = db.units.filter(u => u.imei === imei || u.imei2 === imei);
-  return all.find(u => u.status === 'stock') || all[all.length - 1];
+  return all.find(inHand) || all[all.length - 1];
 }
 function lookup(raw) {
   const s = parseScan(raw);
@@ -98,7 +102,7 @@ const hist = (u, ts, t, ref) => u.hist.push({ ts, t, ref });
 function fail(msg, field) { const e = new Error(msg); e.field = field; throw e; }
 function addUsed(x, ts, saleId, by) {
   if (!luhn(x.imei)) fail('Check the IMEI of the old phone. It is not a valid 15-digit IMEI.', 'ex');
-  const old = findUnit(x.imei); if (old && old.status === 'stock') fail('That IMEI is already in stock.', 'ex');
+  const old = findUnit(x.imei); if (old && inHand(old)) fail('That IMEI is already in stock.', 'ex');
   const u = { id: nextId('u'), imei: x.imei, imei2: '', pid: null, used: true, name: x.name, grade: x.grade, cost: +x.value, price: +x.price || Math.round(x.value * 1.2 / 10) * 10, gst: 18, hsn: '8517', status: 'stock', hist: [], ts };
   const b = { id: nextId('x'), no: docNo('UB', ts), ts, uid: u.id, seller: x.seller, phone: x.phone, idType: x.idType, idNo: x.idNo, amt: +x.value, mode: saleId ? 'Exchange' : x.mode, saleId: saleId || null, by };
   db.units.push(u); db.used.push(b);
@@ -119,7 +123,7 @@ function makeSale(d, o = {}) {
   const id = nextId('s');
   if (d.ex) { // check before anything is written
     if (!luhn(d.ex.imei)) fail('Check the IMEI of the old phone.', 'ex');
-    const o2 = findUnit(d.ex.imei); if (o2 && o2.status === 'stock') fail('The old phone’s IMEI is already in stock.', 'ex');
+    const o2 = findUnit(d.ex.imei); if (o2 && inHand(o2)) fail('The old phone’s IMEI is already in stock.', 'ex');
   }
   const p = d.custId ? party(d.custId) : null;
   const s = { id, no: docNo('S', ts), ts, custId: d.custId || null, inter: !!(p && p.state !== db.shop.state), lines: d.lines.map(l => ({ ...l, ret: 0 })), disc: c.disc, pays: (d.pays || []).filter(p => +p.amt > 0).map(p => ({ mode: p.mode, amt: +p.amt, ref: p.ref || '' })), jobId: o.jobId || null, by, note: d.note || '' };
@@ -147,7 +151,7 @@ function makePurchase(d, o = {}) {
       if (!l.imeis.length) fail(`Scan the ${p.type === 'phone' ? 'IMEIs' : 'serial numbers'} of ${p.name}.`, 'lines');
       for (const [a, b] of l.imeis) for (const i of [a, b].filter(Boolean)) {
         if (seen.has(i)) fail(`${idl(i)}${i} is on this purchase twice.`, 'lines'); seen.add(i);
-        const u = findUnit(i); if (u && u.status === 'stock') fail(`${idl(i)}${i} is already in stock.`, 'lines');
+        const u = findUnit(i); if (u && inHand(u)) fail(`${idl(i)}${i} is already in stock.`, 'lines');
       }
     } else if (!(+l.qty > 0)) fail(`Enter the quantity of ${p.name}.`, 'lines');
   }
@@ -174,19 +178,37 @@ function calcPurchase(d) {
   const taxable = sum(lines, l => l.amt), tax = sum(lines, l => l.tax);
   return { lines, taxable, tax, total: Math.round(taxable + tax) };
 }
-function makeReturn(s, picks, mode, reason, by, ts = Date.now()) {
+function makeReturn(s, picks, mode, reason, by, ts = Date.now(), faulty = false) {
   const c = calcSale(s); let amt = 0; const lines = [];
   for (const { i, qty } of picks) {
     const l = s.lines[i], cl = c.lines[i]; if (!(qty > 0)) continue;
     if (qty > l.qty - l.ret) fail('More than was sold.', 'lines');
     const f = qty / l.qty; l.ret += qty; amt += cl.net * f;
     lines.push({ i, qty, net: cl.net * f, tax: cl.tax * f, taxable: cl.taxable * f, cost: cl.costAmt * f });
-    if (l.uid) { const u = unit(l.uid); u.status = 'stock'; u.saleId = null; hist(u, ts, `Returned from ${s.no}`, 'bill-' + s.id); }
-    else if (l.pid) product(l.pid).qty += qty;
+    if (l.uid) { const u = unit(l.uid); u.status = faulty ? 'faulty' : 'stock'; u.saleId = null; hist(u, ts, `Returned by customer, ${s.no}${faulty ? ', faulty' : ''}`, 'bill-' + s.id); }
+    else if (l.pid) { const p = product(l.pid); if (faulty) p.bad = (p.bad || 0) + qty; else p.qty += qty; }
   }
   if (!lines.length) fail('Choose what came back.', 'lines');
   const r = { id: nextId('r'), no: docNo('CN', ts), ts, saleId: s.id, custId: s.custId, lines, amt: Math.round(amt), mode, reason, by };
   db.returns.push(r); return r;
+}
+/* Goods sent back to a supplier or dealer: a debit note. Faulty pieces go first. */
+function makePurReturn(x, picks, mode, reason, by, ts = Date.now()) {
+  picks = picks.filter(k => k.qty > 0); if (!picks.length) fail('Choose what goes back.', 'lines');
+  for (const { i, qty, uids } of picks) {
+    const l = x.lines[i], p = product(l.pid);
+    if (qty > l.qty - (l.ret || 0)) fail(`More than was bought: ${l.name}.`, 'lines');
+    if (l.uids.length) { if (uids.length !== qty || uids.some(k => !l.uids.includes(k) || !inHand(unit(k)))) fail(`Choose which ${l.name} goes back.`, 'lines'); }
+    else if (qty > p.qty + (p.bad || 0)) fail(`Only ${p.qty + (p.bad || 0)} of ${l.name} in the shop.`, 'lines');
+  }
+  const r = { id: nextId('q'), no: docNo('DN', ts), ts, purId: x.id, suppId: x.suppId, mode, reason, by, lines: [] };
+  for (const { i, qty, uids } of picks) {
+    const l = x.lines[i], p = product(l.pid), taxable = qty * l.rate; l.ret = (l.ret || 0) + qty;
+    if (l.uids.length) uids.forEach(k => { const u = unit(k); u.status = 'returned'; hist(u, ts, `Sent back to ${party(x.suppId).name}, ${r.no}`, 'dn-' + r.id); });
+    else { const b = Math.min(p.bad || 0, qty), n = qty - b; p.bad = (p.bad || 0) - b; const left = p.qty - n, v = p.qty * p.cost - n * l.rate; if (n && left > 0 && v > 0) p.cost = r2(v / left); p.qty = left; }
+    r.lines.push({ i, qty, uids: l.uids.length ? uids : [], taxable, tax: taxable * l.gst / 100 });
+  }
+  r.taxable = sum(r.lines, l => l.taxable); r.tax = sum(r.lines, l => l.tax); r.amt = Math.round(r.taxable + r.tax); db.preturns.push(r); return r;
 }
 function addPayment(partyId, dir, amt, mode, ref, o = {}) {
   const p = { id: nextId('m'), no: docNo(dir === 'in' ? 'RC' : 'PV', o.ts || Date.now()), ts: o.ts || Date.now(), partyId, dir, amt: +amt, mode, ref: ref || '', jobId: o.jobId || null, by: o.by };
@@ -197,18 +219,19 @@ function addPayment(partyId, dir, amt, mode, ref, o = {}) {
 function ledger(p) {
   const rows = [];
   if (p.opening) rows.push({ ts: 0, t: 'Opening balance', d: p.opening, c: 0 });
-  const add = (ts, t, d, c, link) => rows.push({ ts, t, d, c, link });
+  const add = (ts, t, d, c, link, rf) => rows.push({ ts, t, d, c, link, rf }); // rf: money given back for a return
   if (owesUs(p)) {
     db.sales.filter(s => s.custId === p.id).forEach(s => {
       const c = calcSale(s); add(s.ts, `Bill ${s.no}`, c.total, 0, 'bill-' + s.id);
       if (c.ex) add(s.ts + 1, `Exchange, ${s.ex.name}`, 0, c.ex, 'bill-' + s.id);
       s.pays.filter(x => x.mode !== 'Advance').forEach(x => add(s.ts + 2, `Paid by ${x.mode}`, 0, x.amt, 'bill-' + s.id));
     });
-    db.returns.filter(r => r.custId === p.id).forEach(r => { add(r.ts, `Return ${r.no}`, 0, r.amt, 'bill-' + r.saleId); if (r.mode !== 'Account') add(r.ts + 1, `Refunded by ${r.mode}`, r.amt, 0, 'bill-' + r.saleId); });
+    db.returns.filter(r => r.custId === p.id).forEach(r => { add(r.ts, `Sales return ${r.no}`, 0, r.amt, 'cn-' + r.id); if (r.mode !== 'Account') add(r.ts + 1, `Refunded by ${r.mode}`, r.amt, 0, 'cn-' + r.id, true); });
   }
   // Buying from a dealer lowers what the dealer owes us; buying from a supplier raises what we owe.
   const dl = isDealer(p);
   db.purchases.filter(x => x.suppId === p.id).forEach(x => { const tt = calcPurchase(x).total, k = 'purchase-' + x.id; add(x.ts, `Purchase ${x.no}, bill ${x.billNo}`, dl ? 0 : tt, dl ? tt : 0, k); if (x.paid) add(x.ts + 1, `Paid by ${x.mode}`, dl ? x.paid : 0, dl ? 0 : x.paid, k); });
+  db.preturns.filter(r => r.suppId === p.id).forEach(r => { add(r.ts, `Purchase return ${r.no}`, dl ? r.amt : 0, dl ? 0 : r.amt, 'dn-' + r.id); if (r.mode !== 'Account') add(r.ts + 1, `Money back by ${r.mode}`, dl ? 0 : r.amt, dl ? r.amt : 0, 'dn-' + r.id, true); });
   db.payments.filter(x => x.partyId === p.id).forEach(x => {
     const minus = owesUs(p) ? x.dir === 'in' : x.dir === 'out';
     add(x.ts, `${x.jobId ? (minus ? 'Repair advance' : 'Advance returned') : x.dir === 'in' ? 'Received' : 'Paid'} by ${x.mode}, ${x.no}`, minus ? 0 : x.amt, minus ? x.amt : 0, x.jobId ? 'repair-' + x.jobId : null);
@@ -219,8 +242,8 @@ function ledger(p) {
 const balance = p => { const l = ledger(p); return l.length ? l[l.length - 1].bal : 0; };
 /* Later receipts clear the oldest bills first. */
 function openBills(p, weOwe) { // weOwe: the dealer's bills that we have not paid
-  const rows = weOwe ? ledger(p).map(r => ({ ...r, d: r.c, c: r.d })) : ledger(p), out = []; let pool = sum(rows, r => r.c);
-  for (const r of rows.filter(r => r.d > 0)) { const u = Math.min(pool, r.d); pool -= u; if (r.d - u > 0.5) out.push({ ts: r.ts, t: r.t, link: r.link, due: r2(r.d - u) }); }
+  const rows = weOwe ? ledger(p).map(r => ({ ...r, d: r.c, c: r.d })) : ledger(p), out = []; let pool = sum(rows, r => r.c) - sum(rows.filter(r => r.rf), r => r.d);
+  for (const r of rows.filter(r => r.d > 0 && !r.rf)) { const u = Math.min(pool, r.d); pool -= u; if (r.d - u > 0.5) out.push({ ts: r.ts, t: r.t, link: r.link, due: r2(r.d - u) }); }
   return out;
 }
 const purchaseDue = x => { const p = party(x.suppId); return sum(openBills(p, isDealer(p)).filter(b => b.link === 'purchase-' + x.id), b => b.due); };
@@ -243,12 +266,13 @@ function stats(from, to) {
   db.returns.filter(inR).forEach(r => { const s = sale(r.saleId); o.total -= r.amt; o.returned += r.amt; chan(s, -r.amt, -sum(r.lines, x => x.net - x.tax - x.cost)); r.lines.forEach(x => { put(s.lines[x.i], -x.qty, -x.net, -x.tax, -x.taxable, -x.cost); taxSplit(s, -x.tax); }); if (r.mode !== 'Account') cash(r.mode, -r.amt); });
   db.payments.filter(inR).forEach(p => cash(p.mode, p.dir === 'in' ? p.amt : -p.amt));
   db.purchases.filter(inR).forEach(p => { const c = calcPurchase(p); o.inTax += c.tax; o.bought += c.total; if (p.paid) cash(p.mode, -p.paid); });
+  o.sentBack = 0; db.preturns.filter(inR).forEach(r => { o.inTax -= r.tax; o.bought -= r.amt; o.sentBack += r.amt; if (r.mode !== 'Account') cash(r.mode, r.amt); });
   db.used.filter(inR).forEach(u => { if (u.mode !== 'Exchange') cash(u.mode, -u.amt); });
   return o;
 }
 function stockValue() {
   const f = t => sum(db.products.filter(p => p.type === t), p => tracked(p) ? sum(stockUnits(p.id), u => u.cost) : p.qty * p.cost);
-  return { 'New phones': f('phone'), 'Used phones': sum(db.units.filter(u => u.used && u.status === 'stock'), u => u.cost), 'AC and appliances': f('ac'), 'Accessories': f('acc'), 'Electrical': f('elec'), 'Spare parts': f('part') };
+  return { 'New phones': f('phone'), 'Used phones': sum(db.units.filter(u => u.used && u.status === 'stock'), u => u.cost), 'AC and appliances': f('ac'), 'Accessories': f('acc'), 'Electrical': f('elec'), 'Spare parts': f('part'), 'Faulty, kept aside': sum(db.units.filter(u => u.status === 'faulty'), u => u.cost) + sum(db.products, p => (p.bad || 0) * p.cost) };
 }
 
 /* ---- Repairs ---- */
@@ -279,6 +303,13 @@ function sampleElectrical() {
   const ts = dayStart(Date.now()) - 9 * DAY + 11 * 36e5, d = { suppId: s.id, billNo: 'CCE-0714', mode: 'UPI', lines: it.map((p, k) => ({ pid: p.id, rate: p.cost, qty: [0, 0, 6, 48, 9, 4, 3][k], imeis: k > 1 ? [] : Array.from({ length: 3 - k }, (_, n) => [`${k ? 'LGS1' : 'VSC15'}IN24${7031 + n * 13}`, `${k ? 'LGS1' : 'VSC15'}OU24${5118 + n * 17}`]) })) };
   d.paid = 100000; makePurchase(d, { ts, by: 'Owner' }); return it;
 }
+/* Expenses, money moved and opening balances for the sample shop */
+function sampleBooks() {
+  db.openBal = { Cash: 65000, Bank: 900000, Finance: 0 };
+  const t0 = dayStart(Date.now()), E = (ago, cat, amt, mode, to, note = '', x = {}) => { const ts = t0 - ago * DAY + 10.5 * 36e5; db.expenses.push({ id: nextId('e'), no: docNo('EX', ts), ts, cat, amt, mode, to, note, gst: 0, gstin: '', billNo: '', by: 'Owner', ...x }); };
+  E(32, 'Rent', 12000, 'UPI', 'Building owner', 'last month'); E(24, 'Salary', 9000, 'UPI', 'Part-time staff'); E(20, 'Rent', 12000, 'UPI', 'Building owner'); E(15, 'Electricity', 3240, 'UPI', 'KSEB'); E(11, 'Packing and stickers', 1180, 'UPI', 'Print Point', 'sticker rolls', { gst: 180, gstin: '32AAPFP5521H1ZK', billNo: 'PP-331' }); E(6, 'Internet and phone', 943, 'UPI', 'Broadband company', '', { gst: 143.85, gstin: '32AABCB7712L1ZM', billNo: 'BB-8841' }); E(4, 'Tea and food', 460, 'Cash', 'Tea shop', 'this week'); E(2, 'Transport', 650, 'Cash', 'Goods auto', 'AC delivery');
+  db.moves.push({ id: nextId('v'), ts: t0 - 8 * DAY + 17 * 36e5, from: 'Cash', to: 'Bank', amt: 30000, note: 'deposit', by: 'Owner' });
+}
 /* ---- Sample data: an invented shop, built through the same rules ---- */
 function seed() {
   let sd = 77; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647, ri = (a, b) => a + Math.floor(rnd() * (b - a + 1)), pick = a => a[ri(0, a.length - 1)];
@@ -286,7 +317,7 @@ function seed() {
   const at = (ago, h, m = 0) => { const t = t0 - ago * DAY + h * 36e5 + m * 6e4; return ago === 0 ? Math.min(t, now - 6e4 * (22 - h)) : t; };
   const mk = tac => { let s = tac + pad(ri(0, 999999), 6), t = 0; for (let i = 0; i < 14; i++) { let d = +s[i]; if (i % 2) { d *= 2; if (d > 9) d -= 9; } t += d; } return s + (10 - t % 10) % 10; };
   const ean = n => { const s = '890' + pad(n, 9); const t = [...s].reduce((a, d, i) => a + d * (i % 2 ? 3 : 1), 0); return s + (10 - t % 10) % 10; };
-  db = { v: 1, dealers: true, elec: true, day: ymd(now), touched: false, seq: {}, shop: { name: 'Nila Mobiles', addr: 'Mavoor Road, Kozhikode, Kerala 673004', phone: '9876500123', gstin: '32ABCDE1234F1Z5', state: 'Kerala', prefix: 'NM', terms: 'Phone warranty is given by the brand’s service centre. Keep this bill. Accessories can be exchanged within 7 days with the box.' }, products: [], units: [], parties: [], sales: [], purchases: [], returns: [], used: [], jobs: [], payments: [] };
+  db = { v: 1, dealers: true, elec: true, books: true, day: ymd(now), touched: false, seq: {}, shop: { name: 'Nila Mobiles', addr: 'Mavoor Road, Kozhikode, Kerala 673004', phone: '9876500123', gstin: '32ABCDE1234F1Z5', state: 'Kerala', prefix: 'NM', terms: 'Phone warranty is given by the brand’s service centre. Keep this bill. Accessories can be exchanged within 7 days with the box.' }, products: [], units: [], parties: [], sales: [], purchases: [], returns: [], preturns: [], used: [], jobs: [], payments: [], expenses: [], moves: [], openBal: {} };
   let en = 410200;
   const P = (type, cat, brand, name, price, cost, min, hsn) => { const n = db.seq.item = (db.seq.item || 0) + 1; const p = { id: nextId('i'), code: `NM${1000 + n}`, ean: type === 'part' ? '' : ean(en += 37), type, cat, brand, name, price, cost, min, hsn, gst: 18, qty: 0, active: true }; db.products.push(p); return p; };
   const ph = [
@@ -349,6 +380,9 @@ function seed() {
   J(2, cu[5], 'Samsung Galaxy M31', 'Battery drains in 2 hours', 250, 1350, 1, ['Checking', 'Waiting for part'], {});
   J(0, cu[4], 'realme Narzo 50', 'No sound from speaker', 0, 600, 2, [], {});
   ac[3].qty = 5; ac[10].qty = 2;
+  { const s = db.sales.find(s => s.lines.some(l => l.pid === ac[5].id)), i = s.lines.findIndex(l => l.pid === ac[5].id), x = db.purchases.find(x => x.lines.some(l => l.pid === ac[5].id));
+    makeReturn(s, [{ i, qty: 1 }], 'Cash', 'Faulty', 'Staff', at(2, 11), true); makePurReturn(x, [{ i: x.lines.findIndex(l => l.pid === ac[5].id), qty: 2, uids: [] }], 'Account', 'Faulty', 'Owner', at(1, 10)); }
+  sampleBooks();
   // number the sample bills in date order
   db.seq.S = 0; db.sales.sort((a, b) => a.ts - b.ts).forEach(s => { const old = s.no; s.no = docNo('S', s.ts); db.units.forEach(u => u.hist.forEach(h => { if (h.ref === 'bill-' + s.id) h.t = h.t.replace(old, s.no); })); });
   db.products.forEach(p => { delete p.tac; p.wty ??= p.type === 'phone' ? 12 : p.type === 'part' ? 3 : 6; });
@@ -356,8 +390,10 @@ function seed() {
 }
 function loadDb() {
   try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) { db = null; }
-  if (!db || db.v !== 1 || (!db.touched && (db.day !== ymd(Date.now()) || !db.dealers || !db.elec))) seed();
+  if (!db || db.v !== 1 || (!db.touched && (db.day !== ymd(Date.now()) || !db.dealers || !db.elec || !db.books))) seed();
   else if (!db.dealers) { db.products.filter(p => p.cost > 0).forEach(samplePrice); sampleDealers(); db.dealers = true; save(); } // keep what was already entered
+  db.preturns ||= [];
+  if (!db.books) { db.expenses = []; db.moves = []; sampleBooks(); db.books = true; save(); }
   if (!db.elec) { sampleElectrical(); db.elec = true; save(); }
 }
 const commit = () => { db.touched = true; save(); };

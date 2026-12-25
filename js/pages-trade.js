@@ -40,7 +40,7 @@ function addToBill(r) {
   let l, isNew = true;
   if (r.kind === 'unit') {
     const u = r.unit;
-    if (u.status !== 'stock') { say(`${unitName(u)} is already sold.`, true); return false; }
+    if (u.status !== 'stock') { say(u.status === 'faulty' ? `${unitName(u)} is marked faulty. Put it back in stock first, under Returns.` : u.status === 'returned' ? `${unitName(u)} was sent back to the supplier.` : `${unitName(u)} is already sold.`, true); return false; }
     if (D.lines.some(x => x.uid === u.id)) { say(`${unitName(u)} is already on this bill.`, true); return false; }
     l = lineUnit(u, D.to === 'dealer');
   } else if (r.kind === 'product') {
@@ -125,7 +125,7 @@ function drawEx(edit) {
   if (edit) {
     $('#ex').html(`<form novalidate>${exForm(x || {}, true)}<div class="d-flex gap-2 mt-3"><button class="btn btn-primary">Add old phone</button><button type="button" class="btn btn-link" id="exno">Cancel</button></div></form>`);
     $('#exno').on('click', () => drawEx());
-    $('#ex form').validate({ rules: exRules, submitHandler: f => { const d = exData(f), o = findUnit(d.imei); if (o && o.status === 'stock') return formErr(f, 'ximei', 'This IMEI is already in stock.'); D.ex = d; saveDraft(); drawEx(); totals(); } });
+    $('#ex form').validate({ rules: exRules, submitHandler: f => { const d = exData(f), o = findUnit(d.imei); if (o && inHand(o)) return formErr(f, 'ximei', 'This IMEI is already in stock.'); D.ex = d; saveDraft(); drawEx(); totals(); } });
   } else {
     $('#ex').html(x ? `<div class="d-flex justify-content-between gap-3 flex-wrap"><div><b>${esc(x.name)}</b>, ${esc(x.grade)}<br><span class="imei small mute">IMEI ${esc(x.imei)}</span></div><b>−${inr(x.value)}</b></div><div class="mt-2"><button class="btn btn-link ps-0" id="exed">Change</button><button class="btn btn-link" id="exrm">Remove</button></div>` : '<p class="mute">Take the customer’s old phone and cut its value from this bill. It goes into used stock.</p><button class="btn btn-line" id="exed"><i class="bi bi-arrow-left-right"></i>Add old phone</button>');
     $('#exed').on('click', () => drawEx(true)); $('#exrm').on('click', () => { D.ex = null; saveDraft(); drawEx(); totals(); });
@@ -186,22 +186,22 @@ ${due ? `<div class="note warn noprint d-flex flex-wrap justify-content-between 
 <table><thead><tr><th>Item</th><th class="hide-s">HSN/SAC</th><th class="num">Qty</th><th class="num hide-s">Taxable</th><th class="num hide-s">GST</th><th class="num">Amount</th></tr></thead><tbody>${c.lines.map(l => `<tr><td><b>${esc(l.name)}</b>${l.imei ? `<br><span class="imei small">${idl(l.imei)}${l.imei}${l.imei2 ? ' / ' + l.imei2 : ''}</span>` : ''}${l.margin ? '<br><span class="small">Used phone, margin scheme</span>' : ''}${l.wty && !l.margin ? `<br><span class="small">Warranty till ${dt(wtyEnd(s.ts, l.wty))}</span>` : ''}${l.ret ? `<br><span class="small">${l.ret} returned</span>` : ''}</td><td class="hide-s">${l.hsn}</td><td class="num">${l.qty}</td><td class="num hide-s">${l.margin ? '' : rs2(l.taxable)}</td><td class="num hide-s">${l.margin ? '' : l.gst + '%'}</td><td class="num">${rs2(l.net)}</td></tr>`).join('')}</tbody></table>
 <div class="ft"><div class="small">${Object.entries(by).map(([g, v]) => s.inter ? `IGST ${g}% on ${rs2(v.t)}: ${rs2(v.x)}` : `CGST ${g / 2}% and SGST ${g / 2}% on ${rs2(v.t)}: ${rs2(v.x / 2)} each`).join('<br>')}<p class="mt-2 mb-2"><b>Rupees ${words(c.total)} only</b></p><p class="mb-0">${esc(sh.terms)}</p></div><div>${c.disc ? kv('Discount included', rs2(c.disc)) : ''}${c.round ? kv('Round off', rs2(c.round)) : ''}<div class="kv tot"><span>Total</span><span>${inr(c.total)}</span></div>${c.ex ? kv(`Exchange, ${esc(s.ex.name)}`, '−' + inr(c.ex)) : ''}${s.pays.map(x => kv(x.mode + (x.ref ? ` <span class="small">${esc(x.ref)}</span>` : ''), inr(x.amt))).join('')}${c.due > 0 ? kv('On credit', inr(c.due)) : ''}</div></div>
 <div class="d-flex justify-content-between align-items-end mt-4"><div style="width:70px">${qr(s.no)}</div><div class="text-end small">For ${esc(sh.name)}<br><br>Authorised signature</div></div></article>${printNote}
-${rets.length ? `<h2 class="mt-4 mb-2">Returns</h2>` + rets.map(r => `<div class="row-a"><span><b>${r.no}</b>, ${when(r.ts)}<br><span class="mute">${esc(r.lines.map(x => s.lines[x.i].name).join(', '))}. ${esc(r.reason)}</span></span><span class="text-end"><b>${inr(r.amt)}</b><br><span class="mute">${r.mode === 'Account' ? 'Cut from balance' : 'Refunded by ' + r.mode}</span></span></div>`).join('') : ''}
+${rets.length ? `<h2 class="mt-4 mb-2">Returns</h2>` + rets.map(r => `<a class="row-a" href="#cn-${r.id}"><span><b>${r.no}</b>, ${when(r.ts)}<br><span class="mute">${esc(r.lines.map(x => s.lines[x.i].name).join(', '))}. ${esc(r.reason)}</span></span><span class="text-end"><b>${inr(r.amt)}</b><br><span class="mute">${r.mode === 'Account' ? 'Cut from balance' : 'Refunded by ' + r.mode}</span></span></a>`).join('') : ''}
 ${isOwner() ? `<p class="mute noprint mt-3">Only you see this: profit on this bill was ${rs(c.profit)} after GST.</p>` : ''}`
   };
 };
 PAGES.return = id => {
-  const s = sale(id); if (!s) return null; const c = calcSale(s);
+  const s = sale(id); if (!s) return null; const pre = PRE; PRE = null; const c = calcSale(s);
   const rows = c.lines.map((l, i) => ({ l, i, left: l.qty - l.ret })).filter(x => !x.l.svc && !x.l.fromJob && x.left > 0);
   return {
     hint: 'Scan the item that came back',
     onScan: r => { const x = rows.find(x => r.kind === 'unit' ? x.l.uid === r.unit.id : r.kind === 'product' && x.l.pid === r.product.id && !x.l.uid); if (!x) return say('That item is not on this bill.', true); const $q = $(`#q${x.i}`); $q.val(Math.min(x.left, (+$q.val() || 0) + 1)).trigger('input'); say(`${x.l.name} marked as returned`); },
-    html: `${head('Return items', `Bill ${esc(s.no)}, ${esc(s.custId ? party(s.custId).name : 'walk-in customer')}`, '', ['bill-' + id, 'Bill ' + esc(s.no)])}<form id="rf" novalidate style="max-width:720px">${rows.map(x => `<div class="row-a"><span><b>${esc(x.l.name)}</b>${x.l.imei ? `<br><span class="imei small mute">${idl(x.l.imei)}${x.l.imei}</span>` : ''}<br><span class="mute">${inr(x.l.net / x.l.qty)} each, ${x.left} can come back</span></span><label class="d-flex gap-2 align-items-center">Returned <select class="form-select rq" style="width:84px" id="q${x.i}" data-i="${x.i}">${opt([...Array(x.left + 1).keys()])}</select></label></div>`).join('') || '<div class="empty">Everything on this bill is already returned.</div>'}
-<div class="row g-3 mt-2">${fld('reason', 'Reason', '', { options: [['', 'Choose'], 'Faulty', 'Wrong item', 'Customer changed mind', 'Other'], attr: 'required' })}${fld('mode', 'Give the money back by', 'Cash', { options: [...(s.custId ? [['Account', 'Cut from their balance']] : []), 'Cash', 'UPI'] })}</div><div class="kv tot mt-3"><span>Refund</span><span id="ramt">₹0</span></div><div id="err" class="mt-3"></div><button class="btn btn-primary mt-2">Save return</button></form>`,
+    html: `${head('Return items', `Bill ${esc(s.no)}, ${esc(s.custId ? party(s.custId).name : 'walk-in customer')}`, '', ['bill-' + id, 'Bill ' + esc(s.no)])}<form id="rf" novalidate style="max-width:720px">${rows.map(x => `<div class="row-a"><span><b>${esc(x.l.name)}</b>${x.l.imei ? `<br><span class="imei small mute">${idl(x.l.imei)}${x.l.imei}</span>` : ''}<br><span class="mute">${inr(x.l.net / x.l.qty)} each, ${x.left} can come back</span></span><label class="d-flex gap-2 align-items-center">Returned <select class="form-select rq" style="width:84px" id="q${x.i}" data-i="${x.i}">${opt([...Array(x.left + 1).keys()], pre && (pre.uid ? pre.uid === x.l.uid : pre.pid === x.l.pid && !x.l.uid) ? 1 : 0)}</select></label></div>`).join('') || '<div class="empty">Everything on this bill is already returned.</div>'}
+<div class="row g-3 mt-2">${fld('reason', 'Reason', '', { options: [['', 'Choose'], 'Faulty', 'Wrong item', 'Customer changed mind', 'Other'], attr: 'required' })}${fld('cond', 'Condition of the item', '', { options: [['', 'Choose'], ['ok', 'Good, sell again'], ['bad', 'Faulty, keep aside']], attr: 'required' })}${fld('mode', 'Give the money back by', s.custId && balance(party(s.custId)) > 0 ? 'Account' : 'Cash', { help: s.custId && balance(party(s.custId)) > 0 ? `This customer still owes ${inr(balance(party(s.custId)))}.` : '', options: [...(s.custId ? [['Account', 'Cut from their balance']] : []), 'Cash', 'UPI'] })}</div><div class="kv tot mt-3"><span>Refund</span><span id="ramt">₹0</span></div><div id="err" class="mt-3"></div><button class="btn btn-primary mt-2">Save return</button></form>`,
     init() {
       const amt = () => sum(rows, x => x.l.net * (+$('#q' + x.i).val()) / x.l.qty);
-      $('#rf').on('input change', '.rq', () => $('#ramt').text(rs(amt())));
-      $('#rf').validate({ ignore: '.rq', submitHandler: f => { const d = formData(f); try { makeReturn(s, $('.rq').get().map(e => ({ i: +e.dataset.i, qty: +e.value })), d.mode, d.reason, user); commit(); go('bill-' + id); setTimeout(() => say('Return saved. The items are back in stock.'), 30); } catch (e) { need(false, '#err', e.message); } } });
+      $('#rf').on('input change', '.rq', () => $('#ramt').text(rs(amt()))); $('#ramt').text(rs(amt()));
+      $('#rf').validate({ ignore: '.rq', submitHandler: f => { const d = formData(f); try { const r = makeReturn(s, $('.rq').get().map(e => ({ i: +e.dataset.i, qty: +e.value })), d.mode, d.reason, user, Date.now(), d.cond === 'bad'); commit(); go('cn-' + r.id); setTimeout(() => say(d.cond === 'bad' ? 'Return saved. The item is kept aside as faulty.' : 'Return saved. The item is back in stock.'), 30); } catch (e) { need(false, '#err', e.message); } } });
     }
   };
 };
@@ -214,8 +214,8 @@ const saveRB = () => { try { localStorage.setItem(RKEY, JSON.stringify(RB)); } c
 const eanLike = s => /^\d{12,14}$/.test(s);
 function newS(p, x = {}) { LAST = null; S = { pid: p ? p.id : null, how: x.how || '', v: p ? { type: p.type, cat: p.cat, brand: p.brand, name: p.name, ean: p.ean, price: p.price, dprice: p.dprice || '', rate: isOwner() ? p.cost || '' : '', hsn: p.hsn, gst: p.gst, wty: p.wty || 0, qty: 1, imei: '', imei2: '' } : { type: 'phone', cat: 'Smartphone', brand: '', name: '', ean: '', price: '', dprice: '', rate: '', hsn: '8517', gst: 18, wty: 12, qty: 1, imei: '', imei2: '' } }; Object.assign(S.v, x.v || {}); }
 function recvScan(r) {
-  const im = r.s.imeis, key = r.s.key, free = im.filter(i => { const u = findUnit(i); return !u || u.status !== 'stock'; });
-  if (r.kind === 'unit' && r.unit.status === 'stock') return say(`${unitName(r.unit)} with this number is already in stock.`, true);
+  const im = r.s.imeis, key = r.s.key, free = im.filter(i => { const u = findUnit(i); return !u || !inHand(u); });
+  if (r.kind === 'unit' && inHand(r.unit)) return say(`${unitName(r.unit)} with this number is already in stock.`, true);
   if (r.kind === 'job' || r.kind === 'sale') return say('That is a slip, not a new item.', true);
   if (S) S.v = { ...S.v, ...formData($('#rcv')[0]) };
   if (!S) {
@@ -282,7 +282,7 @@ function recvSave(f) {
   if (!$('#rb').valid()) { $('#rb')[0].scrollIntoView({ block: 'center' }); return say('Choose the supplier and enter the bill number.', true); }
   const nums = tr ? [v('imei').toUpperCase(), v('imei2').toUpperCase()] : [];
   if (tr && nums[0] === nums[1]) return formErr(f, 'imei2', 'Same as the first number.');
-  for (const [k, i] of [['imei', nums[0]], ['imei2', nums[1]]]) { const x = i && findUnit(i); if (x && x.status === 'stock') return formErr(f, k, 'This number is already in stock.'); }
+  for (const [k, i] of [['imei', nums[0]], ['imei2', nums[1]]]) { const x = i && findUnit(i); if (x && inHand(x)) return formErr(f, k, 'This number is already in stock.'); }
   const open = () => $('#rcv details').prop('open', true);
   const dup = ean && db.products.find(p => p.id !== S.pid && (p.ean === ean || p.code === ean)); if (dup) { open(); return formErr(f, 'ean', `Already used by ${dup.name}.`); }
   const same = db.products.find(p => p.id !== S.pid && p.name.toLowerCase() === v('name').toLowerCase()); if (same) return formErr(f, 'name', `This name is already used (${same.code}).`);
@@ -302,10 +302,10 @@ PAGES.purchases = () => ({
   html: `${head('Purchases', '', btn('receive', 'upc-scan', 'Add stock', 'btn-primary'))}` + table([{ t: 'Supplier' }, { t: 'Total', n: 1 }, { t: 'Items' }, { t: 'Status', n: 1 }], db.purchases.slice().sort((a, b) => b.ts - a.ts).map(x => { const c = calcPurchase(x), due = purchaseDue(x); return { go: 'purchase-' + x.id, c: [`<a href="#purchase-${x.id}"><b>${esc(party(x.suppId).name)}</b></a>${isDealer(party(x.suppId)) ? ' <span class="tag">Dealer</span>' : ''}<br><span class="mute small">Bill ${esc(x.billNo)}, ${dt(x.ts)}</span>`, isOwner() ? `<b>${inr(c.total)}</b>` : '', plural(sum(x.lines, l => l.qty), 'piece'), isOwner() ? (due > 0 ? `<span class="tag warn">To pay ${inr(due)}</span>` : '<span class="tag ok">Paid</span>') : ''] }; }))
 });
 PAGES.purchase = id => {
-  const x = get('purchases', id); if (!x) return null; const c = calcPurchase(x), s = party(x.suppId), o = isOwner();
-  return { html: `${head(esc(s.name), `Bill ${esc(x.billNo)}, ${dt(x.ts)}. Entered as ${x.no}`, `<div class="d-flex gap-2 flex-wrap">${btn('labels-' + id, 'qr-code', 'Print stickers', 'btn-primary')}${btn('person-' + s.id, 'person', isDealer(s) ? 'Dealer account' : 'Supplier account')}</div>`, ['purchases', 'Purchases'])}
+  const x = get('purchases', id); if (!x) return null; const c = calcPurchase(x), s = party(x.suppId), o = isOwner(), rets = db.preturns.filter(r => r.purId === id);
+  return { html: `${head(esc(s.name), `Bill ${esc(x.billNo)}, ${dt(x.ts)}. Entered as ${x.no}`, `<div class="d-flex gap-2 flex-wrap">${btn('labels-' + id, 'qr-code', 'Print stickers', 'btn-primary')}${btn('person-' + s.id, 'person', isDealer(s) ? 'Dealer account' : 'Supplier account')}${o && x.lines.some(l => canSendBack(x, l) > 0) ? btn('preturn-' + id, 'arrow-return-right', 'Return to supplier') : ''}</div>`, ['purchases', 'Purchases'])}
 ${x.lines.map(l => `<div class="stk"><div class="qr">${qr(product(l.pid).code)}</div><div><div class="nm">${esc(l.name)}</div><span class="mute">${plural(l.qty, 'piece')}${o ? ` at ${rs2(l.rate)} + ${l.gst}% GST` : ''}</span></div><div class="amt">${o ? inr(l.qty * l.rate) : ''}</div>${l.uids.length ? `<div class="ctl">${l.uids.map(u => `<a class="tag imei" href="#unit-${u}">${unit(u).imei}</a>`).join('')}</div>` : ''}</div>`).join('')}
-${o ? `<div class="panel mt-3" style="max-width:420px;margin-left:auto"><div class="kv"><span>Before GST</span><span>${rs2(c.taxable)}</span></div><div class="kv"><span>${s.state === db.shop.state ? 'CGST + SGST' : 'IGST'}</span><span>${rs2(c.tax)}</span></div><div class="kv tot"><span>Total</span><span>${inr(c.total)}</span></div><div class="kv"><span>Paid with the bill</span><span>${inr(x.paid)}</span></div></div>` : ''}` };
+${o ? `<div class="panel mt-3" style="max-width:420px;margin-left:auto"><div class="kv"><span>Before GST</span><span>${rs2(c.taxable)}</span></div><div class="kv"><span>${s.state === db.shop.state ? 'CGST + SGST' : 'IGST'}</span><span>${rs2(c.tax)}</span></div><div class="kv tot"><span>Total</span><span>${inr(c.total)}</span></div><div class="kv"><span>Paid with the bill</span><span>${inr(x.paid)}</span></div></div>` : ''}${o && rets.length ? '<h2 class="mt-4 mb-2">Returned to supplier</h2>' + rets.map(r => `<a class="row-a" href="#dn-${r.id}"><span><b>${r.no}</b>, ${when(r.ts)}<br><span class="mute">${esc(r.lines.map(k => `${x.lines[k.i].name} x${k.qty}`).join(', '))}. ${esc(r.reason)}</span></span><b>${inr(r.amt)}</b></a>`).join('') : ''}` };
 };
 function buyAdd(p, imeis = []) {
   let i = B.lines.findIndex(l => l.pid === p.id);
@@ -325,7 +325,7 @@ function buyScan(r) {
   if (!im.length) { say(`${r.s.raw} is not in your stock list. Add it as a new item.`, true); $('#newitem').html(`<div class="note warn d-flex justify-content-between align-items-center flex-wrap gap-2"><span>Code <b>${esc(r.s.raw)}</b> is new.</span>${/^[\w-]{4,20}$/.test(r.s.raw) ? btn('itemadd-' + r.s.raw, 'plus-lg', 'Add new item', 'btn-primary') : ''}</div>`); return; }
   if (!l || !tracked(product(l.pid))) return say('Choose the phone or AC model first, then scan its numbers.', true);
   const all = B.lines.flatMap(l => l.imeis.flat());
-  for (const i of im) { const u = findUnit(i); if (u && u.status === 'stock') return say(`${idl(i)}${i} is already in stock.`, true); if (all.includes(i) || B.half === i) return say(`${idl(i)}${i} is already scanned.`, true); }
+  for (const i of im) { const u = findUnit(i); if (u && inHand(u)) return say(`${idl(i)}${i} is already in stock.`, true); if (all.includes(i) || B.half === i) return say(`${idl(i)}${i} is already scanned.`, true); }
   const nm = product(l.pid).name;
   if (im.length > 1) { l.imeis.push([im[0], im[1]]); B.half = ''; }
   else if (l.two) { if (B.half) { l.imeis.push([B.half, im[0]]); B.half = ''; } else { B.half = im[0]; saveDraft(); drawBuy(); return say(ser ? 'Indoor unit read. Now scan the outdoor unit’s serial number.' : 'IMEI 1 read. Now scan IMEI 2 of the same phone.'); } }
